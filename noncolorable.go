@@ -42,15 +42,42 @@ func (w *NonColorable) Write(data []byte) (n int, err error) {
 		}
 		c2 := data[offset]
 		offset++
-		if c2 != 0x5b {
-			continue
-		}
-
-		for offset < len(data) {
-			c := data[offset]
-			offset++
-			if ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '@' {
-				break
+		switch {
+		case c2 == 0x5b: // CSI: parameters/intermediates, then a final byte.
+			for offset < len(data) {
+				c := data[offset]
+				offset++
+				if 0x40 <= c && c <= 0x7e {
+					break
+				}
+			}
+		case c2 == ']' || c2 == 'P' || c2 == 'X' || c2 == '^' || c2 == '_':
+			// OSC/DCS/SOS/PM/APC string sequences, ended by ST (ESC \\)
+			// or, for OSC, BEL. An unterminated sequence consumes the
+			// rest of the input, like an unterminated CSI above.
+			for offset < len(data) {
+				c := data[offset]
+				if c2 == ']' && c == 0x07 {
+					offset++
+					break
+				}
+				if c == 0x1b {
+					if offset+1 < len(data) && data[offset+1] == '\\' {
+						offset += 2
+					}
+					// A lone ESC aborts the sequence and is
+					// reprocessed as the start of the next one.
+					break
+				}
+				offset++
+			}
+		case 0x20 <= c2 && c2 <= 0x2f:
+			// nF sequence: intermediate bytes, then a final byte.
+			for offset < len(data) && 0x20 <= data[offset] && data[offset] <= 0x2f {
+				offset++
+			}
+			if offset < len(data) && 0x30 <= data[offset] && data[offset] <= 0x7e {
+				offset++
 			}
 		}
 	}
