@@ -39,7 +39,8 @@ func FuzzNonColorableSpans(f *testing.F) {
 	})
 }
 
-// Keep the original buffered implementation as a differential fuzz oracle.
+// Keep a buffered implementation of the same escape-sequence
+// stripping rules as a differential fuzz oracle.
 type referenceNonColorable struct{ out io.Writer }
 
 func (w *referenceNonColorable) Write(data []byte) (n int, err error) {
@@ -64,20 +65,75 @@ loop:
 		if err != nil {
 			break loop
 		}
-		if c2 != 0x5b {
-			continue
-		}
-
-		for {
-			c, err := er.ReadByte()
-			if err != nil {
-				break loop
+		switch {
+		case c2 == 0x5b:
+			for {
+				c, err := er.ReadByte()
+				if err != nil {
+					break loop
+				}
+				if 0x40 <= c && c <= 0x7e {
+					break
+				}
 			}
-			if ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '@' {
-				break
+		case c2 == ']' || c2 == 'P' || c2 == 'X' || c2 == '^' || c2 == '_':
+			for {
+				c, err := er.ReadByte()
+				if err != nil {
+					break loop
+				}
+				if c2 == ']' && c == 0x07 {
+					break
+				}
+				if c == 0x1b {
+					c3, err := er.ReadByte()
+					if err != nil {
+						break loop
+					}
+					if c3 != '\\' {
+						er.UnreadByte()
+						er.UnreadByte()
+					}
+					break
+				}
+			}
+		case 0x20 <= c2 && c2 <= 0x2f:
+			for {
+				c, err := er.ReadByte()
+				if err != nil {
+					break loop
+				}
+				if c < 0x20 || 0x2f < c {
+					if c < 0x30 || 0x7e < c {
+						er.UnreadByte()
+					}
+					break
+				}
 			}
 		}
 	}
 
 	return len(data), nil
+}
+
+func TestNonColorableStringSequences(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"a\x1b]0;window title\ab", "ab"},
+		{"a\x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\b", "alinkb"},
+		{"a\x1bPz$rg\x1b\\b", "ab"},
+		{"a\x1b_Gi=1;payload\x1b\\b", "ab"},
+		{"a\x1b(Bb", "ab"},
+		{"a\x1b]0;unterminated", "a"},
+		{"a\x1b[200~paste\x1b[201~b", "apasteb"},
+	}
+	for _, tc := range cases {
+		var buf bytes.Buffer
+		n, err := NewNonColorable(&buf).Write([]byte(tc.in))
+		if err != nil || n != len(tc.in) {
+			t.Fatalf("Write(%q) = %d, %v", tc.in, n, err)
+		}
+		if buf.String() != tc.want {
+			t.Errorf("Write(%q) = %q, want %q", tc.in, buf.String(), tc.want)
+		}
+	}
 }
